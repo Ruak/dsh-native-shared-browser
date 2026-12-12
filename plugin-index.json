@@ -29,6 +29,18 @@
       "metadata": {},
       "versions": [
         {
+          "version": "1.2.1",
+          "publishTimestamp": 1797080961,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Ruak/dsh-native-shared-browser",
+            "commit": "59619d0b52d6c34b2f335b7e8b99ccf7a145f1ed"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-alpha.1"
+          }
+        },
+        {
           "version": "1.2.0",
           "publishTimestamp": 1795522086,
           "source": {

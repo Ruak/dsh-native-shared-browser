@@ -61,17 +61,17 @@ Session's panel (selecting it if needed), never in whichever Session you happen
 to be viewing. Later `eval`/`click`/`type` calls address that Session's own
 page, which stays alive while you view another one.
 
-The page talks to the Host over the DSH origin only:
+The page talks to the Host over DSH's authenticated client↔host RPC
+(`ctx.connection.rpc`), on the plugin channel `/native-shared-browser`:
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `GET` | `/plugins/native-shared-browser/commands` | The page polls pending commands. |
-| `POST` | `/plugins/native-shared-browser/result` | The page reports one command result. |
-| `GET` | `/plugins/native-shared-browser/diag` | Runtime facts (Electron version, queue sizes). |
+| Endpoint | Purpose |
+| --- | --- |
+| `poll` | The page drains pending commands. |
+| `result` | The page reports one command result. |
 
-All three run behind `ctx.connection.requestRejection`, so they accept only
-this DSH deployment's authenticated browser. A page on another origin gets
-`403`; a local client without the browser credential gets `401`.
+The plugin owns no HTTP route: the RPC carrier is the same authenticated
+connection DSH's own client uses, so any page on another origin or a bare local
+process has no way to reach the queue.
 
 ## Command API
 
@@ -88,9 +88,9 @@ the page to report back.
 
 ## Security and limitations
 
-- The page routes are fenced by DSH's own request check: Host/Origin plus the
-  browser credential of this deployment. There is no unauthenticated agent
-  route — the agent uses the in-process tool instead.
+- The page talks over DSH's authenticated client↔host RPC; the plugin exposes
+  no HTTP route. There is no unauthenticated agent route — the agent uses the
+  in-process tool instead.
 - `eval`/`type` have the privileges of the page you open. Do not point the shared
   tab at untrusted pages, and revoke by closing the tab when finished.
 - The tab's JS bridge can time out when a command triggers a navigation; send a

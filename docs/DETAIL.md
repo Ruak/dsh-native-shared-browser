@@ -9,10 +9,9 @@ The bundle has two halves:
   once on `dom-ready`, and reports readiness on `did-finish-load`. A poller reads
   the Host command queue every 1.2 s, executes commands with
   `webview.executeJavaScript`, and posts the result back.
-- **Host half** (`index.js`) keeps the command queue, registers the three routes
-  the page uses (`commands`, `result`, `diag`) behind
-  `ctx.connection.requestRejection`, and registers the
-  `native_shared_browser` tool for the agent.
+- **Host half** (`index.js`) keeps the command queue, registers one
+  client↔host RPC handler on channel `/native-shared-browser` (`poll`,
+  `result`), and registers the `native_shared_browser` tool for the agent.
 
 The page belongs to the user: clicks and typing are native. The agent side is
 plain JavaScript evaluation in the same guest, reached through an in-process
@@ -57,13 +56,15 @@ A command for a Session whose tab was never opened fails with "call action
 exist first: call `open` once. Commands the page never answers stay queued;
 results are kept in a 200-entry ring.
 
-## Route access
+## Transport
 
-All three routes call `ctx.connection.requestRejection({ headers })` before
-doing anything. That applies DSH's Host/Origin fence (DNS-rebinding and
-cross-site defence) and requires the browser credential this deployment minted.
-A missing `connection` service answers `503` instead of leaving the queue open.
-`401` and `403` carry a short reason in the JSON body.
+The page and the Host half talk over DSH's authenticated client↔host RPC
+(`ctx.connection.rpc`), not over plugin-owned HTTP routes. DSH 0.3.0 removed
+`ctx.connection.requestRejection`, and a page `fetch` does not carry the
+deployment's browser credential; the old `commands`/`result` routes therefore
+answered `503`/`401` and the page's poll retried forever. The RPC carrier is the
+same authenticated connection DSH's own client uses, so the queue is reachable
+only from this deployment's page.
 
 ## Why not the shipped Browser tab?
 

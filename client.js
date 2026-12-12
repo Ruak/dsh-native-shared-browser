@@ -26,11 +26,10 @@ window.__ModuleLoader__.load({
     const TAB_KIND = 'native-shared-browser';
     const TAB_ID = 'dsh-native-shared-browser';
     const WORKSPACE_KEY = 'session:shared-browser';
-    const COMMANDS_ROUTE = '/plugins/native-shared-browser/commands';
-    const RESULT_ROUTE = '/plugins/native-shared-browser/result';
+    const RPC_CHANNEL = '/native-shared-browser';
     const SESSION_SWITCH_TIMEOUT_MS = 10000;
     const VIEW_READY_TIMEOUT_MS = 25000;
-    const CLIENT_VERSION = '1.2.0';
+    const CLIENT_VERSION = '1.2.1';
 
     const carrier = globalThis.dshDesktop;
     const bridge = carrier && carrier.protocolVersion === 1 ? carrier.browser : undefined;
@@ -153,13 +152,15 @@ window.__ModuleLoader__.load({
       throw lastError instanceof Error ? lastError : new Error('openTab failed');
     }
 
-    async function report(command, ok, result, error) {
+    async function report(ctx, command, ok, result, error) {
       try {
-        await fetch(RESULT_ROUTE, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ id: command.id, ok, result: result ?? null, error: error || '' }),
+        const response = await ctx.connection.rpc.call(RPC_CHANNEL, 'result', {
+          id: command.id,
+          ok,
+          result: result ?? null,
+          error: error || '',
         });
+        note('report:' + (response && response.ok === true ? 'ok' : 'failed'));
       } catch (reportError) {
         /* keep the command pending for the next poll */
       }
@@ -262,10 +263,10 @@ window.__ModuleLoader__.load({
       try {
         let commands = [];
         try {
-          const response = await fetch(COMMANDS_ROUTE, { cache: 'no-store' });
-          if (!response.ok) return;
-          const payload = await response.json();
-          commands = Array.isArray(payload.commands) ? payload.commands : [];
+          const response = await ctx.connection.rpc.call(RPC_CHANNEL, 'poll', null);
+          if (!response || response.ok !== true) return;
+          const payload = response.value;
+          commands = payload && Array.isArray(payload.commands) ? payload.commands : [];
         } catch (error) {
           return;
         }
@@ -275,7 +276,7 @@ window.__ModuleLoader__.load({
             if (command.action === 'open') {
               executed.add(command.id);
               const result = await withTimeout(handleOpen(ctx, command), 40000, 'open');
-              await report(command, true, result);
+              await report(ctx, command, true, result);
               continue;
             }
             const sessionId = typeof command.session === 'string' ? command.session : '';
@@ -289,10 +290,10 @@ window.__ModuleLoader__.load({
             }
             const result = await withTimeout(runCommand(command, view), 30000, command.action);
             executed.add(command.id);
-            await report(command, true, result);
+            await report(ctx, command, true, result);
           } catch (error) {
             executed.add(command.id);
-            await report(command, false, null, String(error && error.message ? error.message : error));
+            await report(ctx, command, false, null, String(error && error.message ? error.message : error));
           }
         }
       } finally {
@@ -366,7 +367,7 @@ window.__ModuleLoader__.load({
     };
 
     return {
-      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace'],
+      inject: ['slots', 'sidebarRight', 'sidebarRightTabs', 'uiWorkspace', 'connection'],
       apply(ctx) {
         ctx.effect(() => {
           const read = () => { onScreenSession = ctx.sidebarRight.mounted.getSnapshot(); };

@@ -5,13 +5,12 @@
  * Electron <webview> the user sees. The queue is plain memory: a local
  * single-user control channel, not persisted state.
  *
- * Access. The only HTTP routes are the two the page itself needs (`commands`,
- * `result`) plus `diag`; each one asks `ctx.connection.requestRejection` first,
- * which applies DSH's Host/Origin fence and requires this deployment's browser
- * credential. A page on another origin therefore cannot drive the shared tab,
- * and a missing connection service fails closed instead of leaving the queue
- * open. The agent gets the same queue through the `native_shared_browser` tool:
- * in-process, so it needs no HTTP credential and no unauthenticated route.
+ * Access. The page drains the queue through DSH's authenticated client↔host
+ * RPC (`ctx.connection.rpc`, channel `native-shared-browser`), not through a
+ * plugin-owned HTTP route: a page fetch cannot carry DSH 0.3's browser
+ * credential, and an anonymous route would expose the queue to any local
+ * process. The agent gets the same queue in-process through the
+ * `native_shared_browser` tool.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -22,61 +21,10 @@ const MAX_RESULTS = 200;
 const DEFAULT_WAIT_MS = 15000;
 const MAX_WAIT_MS = 40000;
 const MAX_RENDER_CHARS = 12000;
-const ACTIONS = ['open', 'goto', 'eval', 'click', 'type'];
-
-function json(response, payload, status = 200) {
-  response.writeHead(status, {
-    'content-type': 'application/json; charset=utf-8',
-    'cache-control': 'no-store',
-  });
-  response.end(JSON.stringify(payload));
-}
-
-async function readJson(request) {
-  return await new Promise((resolve, reject) => {
-    const chunks = [];
-    let size = 0;
-    request.on('data', chunk => {
-      size += chunk.length;
-      if (size > 2 * 1024 * 1024) {
-        reject(new Error('body too large'));
-        request.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    request.on('end', () => {
-      try {
-        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
-      } catch (error) {
-        reject(error);
-      }
-    });
-    request.on('error', reject);
-  });
-}
-
-/**
- * Status the route must answer with, or 0 when DSH's fence admits the request.
- * Missing or throwing trust machinery fails closed.
- */
-function authorizationStatus(ctx, request) {
-  const connection = ctx.get('connection');
-  if (!connection || typeof connection.requestRejection !== 'function') return 503;
-  try {
-    const rejection = connection.requestRejection({ headers: request.headers });
-    return rejection === undefined ? 0 : rejection;
-  } catch (error) {
-    return 500;
-  }
-}
-
-function rejectionMessage(status) {
-  if (status === 401) return 'unauthorized: this route needs the DSH browser credential';
-  if (status === 403) return 'forbidden: this authority is not trusted by this DSH deployment';
-  if (status === 503) return 'access check unavailable: ctx.connection is not mounted';
-  return 'access check failed';
-}
+const HOST_VERSION = '1.2.1';
+const ACTIONS = ['open', 'goto', 'eval', 'click', 'type', 'diag'];
+let lastCommandsPollAt = 0;
+let lastResultPostAt = 0;
 
 function remember(id, payload) {
   RESULTS.set(id, payload);
@@ -100,39 +48,25 @@ function takeResult(id) {
   return item;
 }
 
-function handler(ctx, request, response) {
-  const status = authorizationStatus(ctx, request);
-  if (status !== 0) {
-    json(response, { error: rejectionMessage(status) }, status);
-    return;
+/** One client↔host RPC channel; arguments and results cross as plain JSON. */
+async function rpcHandler(endpoint, payload) {
+  if (endpoint === 'poll') {
+    lastCommandsPollAt = Date.now();
+    return { ok: true, value: { commands: [...PENDING.values()] } };
   }
-  const url = new URL(request.url, 'http://localhost');
-  if (url.pathname === '/plugins/native-shared-browser/diag') {
-    json(response, {
-      electron: process.versions.electron || null,
-      platform: process.platform,
-      pending: PENDING.size,
-      results: RESULTS.size,
-    });
-    return;
+  if (endpoint === 'result') {
+    lastResultPostAt = Date.now();
+    const body = payload !== null && typeof payload === 'object' ? payload : {};
+    const id = String(body.id || '');
+    const command = PENDING.get(id);
+    if (command !== undefined) PENDING.delete(command.id);
+    remember(id || randomUUID(), { ...body, at: new Date().toISOString() });
+    return { ok: true, value: { ok: true } };
   }
-  if (url.pathname === '/plugins/native-shared-browser/commands' && request.method === 'GET') {
-    json(response, { commands: [...PENDING.values()] });
-    return;
-  }
-  if (url.pathname === '/plugins/native-shared-browser/result' && request.method === 'POST') {
-    readJson(request).then(payload => {
-      const command = PENDING.get(String(payload.id || ''));
-      if (command) PENDING.delete(command.id);
-      remember(String(payload.id || randomUUID()), {
-        ...payload,
-        at: new Date().toISOString(),
-      });
-      json(response, { ok: true });
-    }).catch(error => json(response, { error: String(error.message || error) }, 400));
-    return;
-  }
-  json(response, { error: 'not found' }, 404);
+  return {
+    ok: false,
+    error: { code: 'UNKNOWN_ENDPOINT', message: `unknown endpoint ${JSON.stringify(endpoint)}`, details: {} },
+  };
 }
 
 function clip(text) {
@@ -151,6 +85,7 @@ function buildCommand(args) {
   const action = String(args.action || '');
   if (!ACTIONS.includes(action)) throw new Error(`unsupported action: ${JSON.stringify(action)}`);
   const command = { action };
+  if (action === 'diag') return command;
   if (action === 'open' || action === 'goto') {
     const target = String(args.url || '').trim();
     if (!/^https?:\/\//i.test(target)) throw new Error('url must be an absolute http(s) URL');
@@ -218,7 +153,7 @@ function toolDefinition() {
       + 'The tab belongs to the Session that opened it: the first "open" selects that Session so '
       + 'the right sidebar shows its own panel, and later calls keep driving that panel even when '
       + 'the user is viewing another Session. '
-      + 'Actions: open/goto (url), eval (js), click (selector), type (selector, text). '
+      + 'Actions: open/goto (url), eval (js), click (selector), type (selector, text), diag. '
       + 'Returns what the page reported for the command. The tab must exist first: call action "open".',
     parameters: {
       type: 'object',
@@ -252,6 +187,23 @@ function toolDefinition() {
       const command = buildCommand(args || {});
       const agent = exec && exec.agent;
       const session = agent && typeof agent.id === 'string' ? agent.id : '';
+      if (command.action === 'diag') {
+        return {
+          action: 'diag',
+          id: '',
+          session,
+          ok: true,
+          error: '',
+          url: '',
+          result: {
+            hostVersion: HOST_VERSION,
+            pending: PENDING.size,
+            results: RESULTS.size,
+            lastCommandsPollAt,
+            lastResultPostAt,
+          },
+        };
+      }
       const entry = enqueue({ ...command, session });
       const payload = await waitForResult(
         entry.id,
@@ -272,14 +224,13 @@ function toolDefinition() {
   };
 }
 
-export const inject = ['webServer', 'connection', 'tools'];
+export const inject = ['connection', 'tools'];
 
 export function apply(ctx) {
-  ctx.effect(() => ctx.webServer.register({
-    kind: 'prefix',
-    path: '/plugins/native-shared-browser',
-    handler: (request, response) => handler(ctx, request, response),
-  }), 'native-shared-browser: page routes');
+  ctx.effect(
+    () => ctx.connection.rpc.handle('/native-shared-browser', (endpoint, payload) => rpcHandler(endpoint, payload)),
+    'native-shared-browser: page RPC',
+  );
 
   ctx.effect(() => ctx.tools.register(toolDefinition()), 'native-shared-browser: agent tool');
 }

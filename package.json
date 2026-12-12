@@ -1,6 +1,6 @@
 {
   "name": "dsh-native-shared-browser",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A native right-sidebar browser tab for DeepSeek Harness that the user and the agent can operate together.",
   "type": "module",
   "license": "MIT",
@@ -36,6 +36,9 @@
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "engines": {
+      "dsh": ">=0.3.0-alpha.1"
     },
     "client": {
       "platform": "web",

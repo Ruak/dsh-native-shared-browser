@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.2.1
+
+- DSH 0.3.0 compatibility. The Client half drains the queue through DSH's
+  authenticated client↔host RPC (`ctx.connection.rpc`, channel
+  `/native-shared-browser`) instead of plugin-owned HTTP routes.
+  `ctx.connection.requestRejection` is gone in 0.3, and a page `fetch` does not
+  carry the deployment's browser credential, so the old `commands`/`result`
+  routes answered `503`/`401` and every tool call ended in a 15 s timeout.
+  The Host half now registers one RPC handler with `poll` and `result`
+  endpoints; the raw routes, their auth rule, and the Host/Origin hand-check
+  are gone.
+- `open` reports `clientVersion: "1.2.1"`, so a stale client module is visible
+  in the tool result instead of only as a timeout.
+
 ## 1.2.0
 
 - The tab now belongs to the **Session that opened it**. DSH keeps one right

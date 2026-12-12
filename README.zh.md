@@ -30,13 +30,14 @@ DSH 自带右侧栏 Browser 可以原生浏览网页，但 client 插件无法�
 
 页面只通过 DSH 同源的两条路由与 Host 通信：
 
-| 方法 | 路径 | 用途 |
-| --- | --- | --- |
-| `GET` | `/plugins/native-shared-browser/commands` | 页面轮询待执行命令。 |
-| `POST` | `/plugins/native-shared-browser/result` | 页面回报一条命令结果。 |
-| `GET` | `/plugins/native-shared-browser/diag` | 运行时信息（Electron 版本、队列长度）。 |
+页面通过 DSH 已认证的客户端↔宿主 RPC（`ctx.connection.rpc`，通道 `/native-shared-browser`）与宿主通信：
 
-这三条都经过 `ctx.connection.requestRejection`：只接受本 DSH 部署里已认证的浏览器。其它源的网页调用得到 `403`，本机但没有浏览器凭据的调用得到 `401`。
+| 端点 | 用途 |
+| --- | --- |
+| `poll` | 页面取走待执行命令。 |
+| `result` | 页面回报一条命令结果。 |
+
+插件不再注册任何 HTTP 路由：RPC 载体就是 DSH 自己客户端所用的同一条已认证连接，其它源的网页或本机裸进程都够不到这个队列。
 
 ## 命令
 
